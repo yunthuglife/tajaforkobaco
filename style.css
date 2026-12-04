@@ -131,3 +131,38 @@ h1 { text-align: center; font-size: 28px; margin-bottom: 12px; }
   .result-card { padding: 16px 8px; }
   #resultTime { font-size: 22px; }
 }
+
+.survey-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 20px 16px;
+  margin-bottom: 16px;
+  border: 1px solid #eee;
+  border-radius: 12px;
+  background: #fafafa;
+  text-align: center;
+}
+.survey-box[hidden] { display: none; } /* display:flex가 hidden 속성을 덮어쓰지 않도록 */
+.survey-title { margin: 0; font-weight: 700; font-size: 16px; }
+.survey-desc { margin: 0 0 4px; font-size: 14px; color: #888; }
+.btn-survey {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  padding: 12px 20px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: #fff;
+  color: var(--accent);
+  font-size: 16px;
+  text-decoration: none;
+  text-align: center;
+}
+.survey-qr { width: 140px; height: 140px; margin-top: 8px; }
+
+/* 모바일에서는 자기 화면의 QR을 스캔할 수 없으므로 링크 버튼만 표시 */
+@media (max-width: 600px) {
+  .survey-qr { display: none; }
+}
