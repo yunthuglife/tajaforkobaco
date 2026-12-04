@@ -5,6 +5,9 @@
 // 2단계에서 복사한 Apps Script 웹 앱 URL (이 값이 비어 있으면 기록 전송을 건너뜀)
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbxspEuKFvqcvJKYOETKg31Y9-gp3xngqAMUASu2zt23x23rdCdkxs_bwZUtPiCOHAXe/exec';
 
+// 만족도 조사 주소 (비워 두면 결과 화면에 설문 안내가 표시되지 않음)
+const SURVEY_URL = 'https://moaform.com/q/ew8MVy';
+
 // ---------- 프리셋 연습 텍스트 ----------
 const PRACTICE_TEXT = "우리 공사는 기명 신고채널인 고충상담창구(인사팀, 노조, 사이버), 익명이 보장되는 외부위탁 신고채널인 K-휘슬, 그리고 국민권익위원회 청렴포털을 통해 부패행위 신고를 받고 있다.";
 
@@ -121,6 +124,8 @@ const userPositionInput = document.getElementById('userPositionInput');
 const greetingText = document.getElementById('greetingText');
 const resultUserInfo = document.getElementById('resultUserInfo');
 const saveStatus = document.getElementById('saveStatus');
+const surveyBox = document.getElementById('surveyBox');
+const surveyLink = document.getElementById('surveyLink');
 
 const practicePreview = document.getElementById('practicePreview');
 const startBtn = document.getElementById('startBtn');
@@ -399,5 +404,11 @@ screens.game.addEventListener('click', () => hiddenInput.focus());
 // ---------- 초기화 ----------
 document.addEventListener('DOMContentLoaded', () => {
   practicePreview.textContent = PRACTICE_TEXT;
+
+  if (SURVEY_URL) {
+    surveyLink.href = SURVEY_URL;
+    surveyBox.hidden = false;
+  }
+
   showScreen('welcome');
 });
