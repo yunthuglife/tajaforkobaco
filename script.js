@@ -66,13 +66,15 @@ function makeRecordId() {
   return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
-// 결과를 Google 스프레드시트로 전송
+// 결과를 Google 스프레드시트로 전송. 성공하면 true, 실패하면 false를 돌려줌
 async function saveRecord(record) {
-  if (!SHEET_API_URL) return;
+  if (!SHEET_API_URL) return false;
+  lastRecord = record;
+  retrySaveBtn.hidden = true;
+  saveStatus.classList.remove('error');
   saveStatus.textContent = '기록 저장 중...';
   try {
     // 주의: headers에 'Content-Type: application/json'을 지정하면 안 됩니다.
-    // (지정하면 브라우저가 사전 요청을 보내고 Apps Script가 이를 처리하지 못해 실패함)
     const res = await fetch(SHEET_API_URL, {
       method: 'POST',
       body: JSON.stringify(record)
@@ -80,9 +82,13 @@ async function saveRecord(record) {
     const result = await res.json();
     if (!result.ok) throw new Error(result.error || '저장 실패');
     saveStatus.textContent = '기록이 저장되었습니다.';
+    return true;
   } catch (err) {
     console.error('기록 저장 실패:', err);
-    saveStatus.textContent = '기록 저장에 실패했습니다. 네트워크 상태를 확인해 주세요.';
+    saveStatus.classList.add('error');
+    saveStatus.textContent = '기록 저장에 실패했습니다. 네트워크 상태를 확인한 뒤 다시 저장해 주세요.';
+    retrySaveBtn.hidden = false;
+    return false;
   }
 }
 
@@ -101,6 +107,8 @@ let composingFlag = false;
 let currentRecordId = '';           // 이번 결과 기록의 고유 ID
 let pendingSave = Promise.resolve(); // 기록 저장이 끝났는지 추적 (설문 버튼을 빨리 눌러도 순서가 꼬이지 않게)
 let surveyReportedFor = '';         // 설문 접속을 이미 전송한 기록 ID
+let surveyClickedFor = '';  // 설문 버튼을 누른 기록 ID
+let lastRecord = null;      // 마지막으로 전송을 시도한 기록 (다시 저장용)
 
 // ---------- DOM ----------
 const screens = {
@@ -114,6 +122,7 @@ const userNameInput = document.getElementById('userNameInput');
 const userPositionInput = document.getElementById('userPositionInput');
 const greetingText = document.getElementById('greetingText');
 const resultUserInfo = document.getElementById('resultUserInfo');
+const retrySaveBtn = document.getElementById('retrySaveBtn');
 const saveStatus = document.getElementById('saveStatus');
 const surveyBox = document.getElementById('surveyBox');
 const surveyLink = document.getElementById('surveyLink');
@@ -328,6 +337,8 @@ function finishGame() {
   resultMatch.textContent = matchRate + '%';
   resultMistakes.textContent = wrongStrokes;
   saveStatus.textContent = '';
+  saveStatus.classList.remove('error');   // 추가
+  retrySaveBtn.hidden = true;             // 추가
 
   hiddenInput.blur();
   showScreen('result');
@@ -357,16 +368,40 @@ quitBtn.addEventListener('click', () => {
   }
 });
 
-surveyLink.addEventListener('click', () => {
-  if (!SHEET_API_URL || !currentRecordId || surveyReportedFor === currentRecordId) return;
-  surveyReportedFor = currentRecordId;
+// 설문 접속을 시트에 기록 (기록 저장이 성공한 뒤에만 전송, 실패하면 보류)
+async function reportSurveyAccess() {
+  if (!SHEET_API_URL || !currentRecordId) return;
+  if (surveyClickedFor !== currentRecordId) return;   // 버튼을 누르지 않았으면 전송 안 함
+  if (surveyReportedFor === currentRecordId) return;  // 이미 전송 완료
 
-  // 기록 저장이 끝난 뒤에 접속 표시를 보내야 같은 행을 찾을 수 있음
-  pendingSave.then(() => fetch(SHEET_API_URL, {
-    method: 'POST',
-    body: JSON.stringify({ action: 'survey', recordId: currentRecordId }),
-    keepalive: true
-  })).catch((err) => console.error('설문 접속 기록 실패:', err));
+  const id = currentRecordId;
+  const saved = await pendingSave;
+  if (!saved) return; // 기록 저장이 안 된 상태면 보류 (다시 저장에 성공하면 재시도됨)
+
+  try {
+    const res = await fetch(SHEET_API_URL, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'survey', recordId: id }),
+      keepalive: true
+    });
+    const result = await res.json();
+    if (result.ok) surveyReportedFor = id;
+  } catch (err) {
+    console.error('설문 접속 기록 실패:', err);
+  }
+}
+
+surveyLink.addEventListener('click', () => {
+  surveyClickedFor = currentRecordId;
+  reportSurveyAccess();
+});
+
+// 다시 저장 버튼
+retrySaveBtn.addEventListener('click', async () => {
+  if (!lastRecord) return;
+  pendingSave = saveRecord(lastRecord);
+  const ok = await pendingSave;
+  if (ok) reportSurveyAccess(); // 설문 버튼을 이미 눌렀다면 접속 기록도 이어서 전송
 });
 
 retryBtn.addEventListener('click', () => startGame(targetText));
