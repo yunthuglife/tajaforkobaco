@@ -78,7 +78,17 @@
        <div class="result-card"><span class="result-label">오타 수</span><span id="resultMistakes" class="result-value">0</span></div>
       </div>
     </div>
-    <p id="saveStatus" class="save-status"></p> 
+        </div>
+    <p id="saveStatus" class="save-status"></p>
+
+    <!-- 추가: 만족도 조사 안내 -->
+    <div id="surveyBox" class="survey-box" hidden>
+      <p class="survey-title">연습은 어떠셨나요?</p>
+      <p class="survey-desc">잠시 시간을 내어 만족도 조사에 참여해 주세요.</p>
+      <a id="surveyLink" class="btn-survey" href="#" target="_blank" rel="noopener noreferrer">만족도 조사 참여하기</a>
+      <img src="images/survey-qr.png" alt="만족도 조사 QR코드" class="survey-qr" onerror="this.style.display='none'">
+    </div>
+
     <div class="result-actions">
       <button id="screenshotBtn" class="btn-secondary">스크린샷 저장</button>
       <button id="retryBtn" class="btn-primary">다시하기</button>
