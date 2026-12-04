@@ -68,20 +68,18 @@
 <!-- 4) 결과 화면 -->
 <section id="screen-result" class="screen">
   <div class="container">
-    <div id="captureArea" class="capture-area">
-      <h1>결과</h1>
-      <p id="resultUserInfo" class="welcome-sub"></p>
-      <div class="result-grid">
-       <div class="result-card"><span class="result-label">걸린 시간</span><span id="resultTime" class="result-value">00:00.000</span></div>
-       <div class="result-card"><span class="result-label">분당 타수</span><span id="resultCpm" class="result-value">0</span></div>
-       <div class="result-card"><span class="result-label">일치율</span><span id="resultMatch" class="result-value">0%</span></div>
-       <div class="result-card"><span class="result-label">오타 수</span><span id="resultMistakes" class="result-value">0</span></div>
-      </div>
+    <h1>결과</h1>
+    <p id="resultUserInfo" class="welcome-sub"></p>
+
+    <div class="result-grid">
+      <div class="result-card"><span class="result-label">걸린 시간</span><span id="resultTime" class="result-value">00:00.000</span></div>
+      <div class="result-card"><span class="result-label">분당 타수</span><span id="resultCpm" class="result-value">0</span></div>
+      <div class="result-card"><span class="result-label">일치율</span><span id="resultMatch" class="result-value">0%</span></div>
+      <div class="result-card"><span class="result-label">오타 수</span><span id="resultMistakes" class="result-value">0</span></div>
     </div>
-        </div>
+
     <p id="saveStatus" class="save-status"></p>
 
-    <!-- 추가: 만족도 조사 안내 -->
     <div id="surveyBox" class="survey-box" hidden>
       <p class="survey-title">연습은 어떠셨나요?</p>
       <p class="survey-desc">잠시 시간을 내어 만족도 조사에 참여해 주세요.</p>
@@ -90,7 +88,6 @@
     </div>
 
     <div class="result-actions">
-      <button id="screenshotBtn" class="btn-secondary">스크린샷 저장</button>
       <button id="retryBtn" class="btn-primary">다시하기</button>
       <button id="homeBtn" class="btn-secondary">처음으로 돌아가기</button>
     </div>
