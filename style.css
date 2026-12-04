@@ -119,11 +119,6 @@ h1 { text-align: center; font-size: 28px; margin-bottom: 12px; }
   h1 { font-size: 22px; }
 }
 
-.capture-area {
-  background: #fff;
-  padding: 8px 4px;
-}
-
 .save-status { text-align: center; font-size: 13px; color: #888; min-height: 20px; margin: 12px 0; }
 
 @media (max-width: 600px) {
