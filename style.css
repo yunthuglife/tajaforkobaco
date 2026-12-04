@@ -157,6 +157,20 @@ h1 { text-align: center; font-size: 28px; margin-bottom: 12px; }
 }
 .survey-qr { width: 140px; height: 140px; margin-top: 8px; }
 
+.save-status.error { color: #dc2626; }
+.btn-retry-save {
+  display: block;
+  margin: 0 auto 16px;
+  padding: 8px 20px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--accent);
+  font-size: 14px;
+  cursor: pointer;
+}
+.btn-retry-save[hidden] { display: none; } /* display 지정이 hidden 속성을 덮어쓰지 않도록 */
+
 /* 모바일에서는 자기 화면의 QR을 스캔할 수 없으므로 링크 버튼만 표시 */
 @media (max-width: 600px) {
   .survey-qr { display: none; }
