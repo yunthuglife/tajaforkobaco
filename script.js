@@ -61,6 +61,11 @@ function calcMatchRate(target, typed) {
   return Math.max(0, Math.round((1 - distance / maxLen) * 100));
 }
 
+  // 기록 한 건을 구분하는 고유 ID. 맨 앞 'r'은 시트가 숫자로 오인하지 않게 하기 위한 접두어
+function makeRecordId() {
+  return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
 // 결과를 Google 스프레드시트로 전송
 async function saveRecord(record) {
   if (!SHEET_API_URL) return;
@@ -93,6 +98,9 @@ let wrongStrokes = 0;
 let finalizedIndex = -1;
 let prevValue = '';
 let composingFlag = false;
+let currentRecordId = '';           // 이번 결과 기록의 고유 ID
+let pendingSave = Promise.resolve(); // 기록 저장이 끝났는지 추적 (설문 버튼을 빨리 눌러도 순서가 꼬이지 않게)
+let surveyReportedFor = '';         // 설문 접속을 이미 전송한 기록 ID
 
 // ---------- DOM ----------
 const screens = {
@@ -315,7 +323,7 @@ function finishGame() {
   const matchRate = calcMatchRate(targetText, hiddenInput.value);
 
   resultUserInfo.textContent = `${userName} ${userPosition}님의 기록`;
-  resultTime.textContent = formatTime(elapsedMs, true); // 0.001초 단위까지 표시
+  resultTime.textContent = formatTime(elapsedMs, true);
   resultCpm.textContent = cpm;
   resultMatch.textContent = matchRate + '%';
   resultMistakes.textContent = wrongStrokes;
@@ -324,10 +332,12 @@ function finishGame() {
   hiddenInput.blur();
   showScreen('result');
 
-  saveRecord({
+  currentRecordId = makeRecordId(); // 추가: 이번 시도의 고유 ID
+  pendingSave = saveRecord({
+    recordId: currentRecordId,      // 추가: 시트에 함께 저장
     name: userName,
     position: userPosition,
-    elapsedSec: Math.round(elapsedMs) / 1000, // 예: 83.456 (초, 소수점 3자리)
+    elapsedSec: Math.round(elapsedMs) / 1000,
     cpm: cpm,
     matchRate: matchRate,
     mistakes: wrongStrokes,
@@ -345,6 +355,18 @@ quitBtn.addEventListener('click', () => {
   } else {
     hiddenInput.focus();
   }
+});
+
+surveyLink.addEventListener('click', () => {
+  if (!SHEET_API_URL || !currentRecordId || surveyReportedFor === currentRecordId) return;
+  surveyReportedFor = currentRecordId;
+
+  // 기록 저장이 끝난 뒤에 접속 표시를 보내야 같은 행을 찾을 수 있음
+  pendingSave.then(() => fetch(SHEET_API_URL, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'survey', recordId: currentRecordId }),
+    keepalive: true
+  })).catch((err) => console.error('설문 접속 기록 실패:', err));
 });
 
 retryBtn.addEventListener('click', () => startGame(targetText));
