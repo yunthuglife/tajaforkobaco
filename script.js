@@ -8,7 +8,7 @@ const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbxspEuKFvqcvJKYOE
 // 만족도 조사 주소 (비워 두면 결과 화면에 설문 안내가 표시되지 않음)
 const SURVEY_URL = 'https://moaform.com/q/ew8MVy';
 
-// ---------- 프리셋 연습 텍스트 ----------
+// ---------- 연습 텍스트 ----------
 const PRACTICE_TEXT = "우리 공사는 기명 신고채널인 고충상담창구(인사팀, 노조, 사이버), 익명이 보장되는 외부위탁 신고채널인 K-휘슬, 그리고 국민권익위원회 청렴포털을 통해 부패행위 신고를 받고 있다.";
 
 // ---------- 한글 분해 기반 실제 타수(키 입력 횟수) 계산 ----------
@@ -61,35 +61,61 @@ function calcMatchRate(target, typed) {
   return Math.max(0, Math.round((1 - distance / maxLen) * 100));
 }
 
-  // 기록 한 건을 구분하는 고유 ID. 맨 앞 'r'은 시트가 숫자로 오인하지 않게 하기 위한 접두어
+// ---------- 기록 ID / 기기 ID / 접속 환경 / 설문 안내 이력 ----------
+const DEVICE_ID_KEY = 'typingPracticeDeviceId';
+const SURVEY_SEEN_KEY = 'typingPracticeSurveySeen';
+let memoryDeviceId = '';
+let surveySeenInMemory = false;
+
+// 기록 한 건을 구분하는 고유 ID. 맨 앞 'r'은 시트가 숫자로 오인하지 않게 하기 위한 접두어
 function makeRecordId() {
   return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
-// 결과를 Google 스프레드시트로 전송. 성공하면 true, 실패하면 false를 돌려줌
-async function saveRecord(record) {
-  if (!SHEET_API_URL) return false;
-  lastRecord = record;
-  retrySaveBtn.hidden = true;
-  saveStatus.classList.remove('error');
-  saveStatus.textContent = '기록 저장 중...';
+// 기기 ID: 브라우저에 저장해 두는 임의의 고유 값. 맨 앞 'd'는 숫자 오인 방지용 접두어
+function makeDeviceId() {
+  if (window.crypto && crypto.randomUUID) return 'd' + crypto.randomUUID().replace(/-/g, '');
+  return 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+}
+
+function getDeviceId() {
   try {
-    // 주의: headers에 'Content-Type: application/json'을 지정하면 안 됩니다.
-    const res = await fetch(SHEET_API_URL, {
-      method: 'POST',
-      body: JSON.stringify(record)
-    });
-    const result = await res.json();
-    if (!result.ok) throw new Error(result.error || '저장 실패');
-    saveStatus.textContent = '기록이 저장되었습니다.';
-    return true;
+    let id = localStorage.getItem(DEVICE_ID_KEY);
+    if (!id) {
+      id = makeDeviceId();
+      localStorage.setItem(DEVICE_ID_KEY, id);
+    }
+    return id;
   } catch (err) {
-    console.error('기록 저장 실패:', err);
-    saveStatus.classList.add('error');
-    saveStatus.textContent = '기록 저장에 실패했습니다. 네트워크 상태를 확인한 뒤 다시 저장해 주세요.';
-    retrySaveBtn.hidden = false;
-    return false;
+    // 저장소를 쓸 수 없는 환경: 이번 접속 동안만 유지되는 임시 ID
+    if (!memoryDeviceId) memoryDeviceId = makeDeviceId();
+    return memoryDeviceId;
   }
+}
+
+// 이 기기에서 만족도조사 안내를 이미 보여 준 적이 있는지
+function hasSeenSurvey() {
+  if (surveySeenInMemory) return true;
+  try { return localStorage.getItem(SURVEY_SEEN_KEY) === '1'; } catch (err) { return false; }
+}
+
+function markSurveySeen() {
+  surveySeenInMemory = true;
+  try { localStorage.setItem(SURVEY_SEEN_KEY, '1'); } catch (err) { /* 저장 불가 환경은 무시 */ }
+}
+
+// 접속 환경 판별: '데스크톱' / '모바일' / '태블릿'
+function detectEnvironment() {
+  const ua = navigator.userAgent || '';
+  const uaDataMobile = !!(navigator.userAgentData && navigator.userAgentData.mobile);
+  // iPad는 iPadOS 13부터 UA가 Mac으로 표시되므로 터치 지원 여부로 구분
+  const isIPadOS = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
+  const isTablet = /iPad|Tablet/i.test(ua) || isIPadOS || (/Android/i.test(ua) && !/Mobile/i.test(ua));
+  const isMobile = uaDataMobile || /Android|iPhone|iPod|Mobile|Windows Phone/i.test(ua);
+
+  if (isTablet) return '태블릿';
+  if (isMobile) return '모바일';
+  return '데스크톱';
 }
 
 // ---------- 상태 ----------
@@ -104,11 +130,11 @@ let wrongStrokes = 0;
 let finalizedIndex = -1;
 let prevValue = '';
 let composingFlag = false;
-let currentRecordId = '';           // 이번 결과 기록의 고유 ID
+let currentRecordId = '';            // 이번 결과 기록의 고유 ID
 let pendingSave = Promise.resolve(); // 기록 저장이 끝났는지 추적 (설문 버튼을 빨리 눌러도 순서가 꼬이지 않게)
-let surveyReportedFor = '';         // 설문 접속을 이미 전송한 기록 ID
-let surveyClickedFor = '';  // 설문 버튼을 누른 기록 ID
-let lastRecord = null;      // 마지막으로 전송을 시도한 기록 (다시 저장용)
+let surveyReportedFor = '';          // 설문 접속을 이미 전송한 기록 ID
+let surveyClickedFor = '';           // 설문 버튼을 누른 기록 ID
+let lastRecord = null;               // 마지막으로 전송을 시도한 기록 (다시 저장용)
 
 // ---------- DOM ----------
 const screens = {
@@ -147,6 +173,32 @@ function showScreen(name) {
   screens[name].classList.add('active');
 }
 
+// 결과를 Google 스프레드시트로 전송. 성공하면 true, 실패하면 false를 돌려줌
+async function saveRecord(record) {
+  if (!SHEET_API_URL) return false;
+  lastRecord = record;
+  retrySaveBtn.hidden = true;
+  saveStatus.classList.remove('error');
+  saveStatus.textContent = '기록 저장 중...';
+  try {
+    // 주의: headers에 'Content-Type: application/json'을 지정하면 안 됩니다.
+    const res = await fetch(SHEET_API_URL, {
+      method: 'POST',
+      body: JSON.stringify(record)
+    });
+    const result = await res.json();
+    if (!result.ok) throw new Error(result.error || '저장 실패');
+    saveStatus.textContent = '기록이 저장되었습니다.';
+    return true;
+  } catch (err) {
+    console.error('기록 저장 실패:', err);
+    saveStatus.classList.add('error');
+    saveStatus.textContent = '기록 저장에 실패했습니다. 네트워크 상태를 확인한 뒤 다시 저장해 주세요.';
+    retrySaveBtn.hidden = false;
+    return false;
+  }
+}
+
 // ---------- 1) 이름/직급 입력 ----------
 welcomeNextBtn.addEventListener('click', () => {
   const name = userNameInput.value.trim();
@@ -161,13 +213,13 @@ welcomeNextBtn.addEventListener('click', () => {
   showScreen('intro');
 });
 
-// ---------- 2) 프리셋 선택 ----------
+// ---------- 2) 연습 시작 ----------
 startBtn.addEventListener('click', () => startGame(PRACTICE_TEXT));
 
 // ---------- 3) 게임 시작 ----------
 function startGame(text) {
   const trimmed = text.trim();
-  if (!trimmed) { alert('연습할 텍스트를 입력하거나 선택해주세요.'); return; }
+  if (!trimmed) { alert('연습할 텍스트가 없습니다.'); return; }
 
   targetText = trimmed;
   startTime = null;
@@ -185,7 +237,6 @@ function startGame(text) {
   progressFill.style.width = '0%';
 
   renderTargetText('', false);
-  // 전체 텍스트를 다 그린 상태의 높이를 프레임 높이로 고정 (타이핑 중 박스 크기 변동 방지)
 
   showScreen('game');
   setTimeout(() => hiddenInput.focus(), 50);
@@ -286,11 +337,11 @@ function renderTargetText(value, composing) {
     frag.appendChild(span);
   }
 
-  const prevScrollTop = targetTextEl.scrollTop;   // 추가: 다시 그리기 전 스크롤 위치 저장
+  const prevScrollTop = targetTextEl.scrollTop;   // 다시 그리기 전 스크롤 위치 저장
   targetTextEl.innerHTML = '';
   targetTextEl.appendChild(frag);
-  targetTextEl.scrollTop = prevScrollTop;         // 추가: 다시 그린 뒤 스크롤 위치 복원
-  keepActiveCharInView();                         // 추가: 현재 글자가 보이도록 스크롤 조정
+  targetTextEl.scrollTop = prevScrollTop;         // 다시 그린 뒤 스크롤 위치 복원
+  keepActiveCharInView();                         // 현재 글자가 보이도록 스크롤 조정
 }
 
 // ---------- 통계 ----------
@@ -337,15 +388,20 @@ function finishGame() {
   resultMatch.textContent = matchRate + '%';
   resultMistakes.textContent = wrongStrokes;
   saveStatus.textContent = '';
-  saveStatus.classList.remove('error');   // 추가
-  retrySaveBtn.hidden = true;             // 추가
+  saveStatus.classList.remove('error');
+  retrySaveBtn.hidden = true;
+
+  // 만족도조사는 이 기기에서 처음 결과 화면을 볼 때만 표시 (링크와 QR 모두)
+  const showSurvey = !!SURVEY_URL && !hasSeenSurvey();
+  surveyBox.hidden = !showSurvey;
+  if (showSurvey) markSurveySeen();
 
   hiddenInput.blur();
   showScreen('result');
 
-  currentRecordId = makeRecordId(); // 추가: 이번 시도의 고유 ID
+  currentRecordId = makeRecordId();
   pendingSave = saveRecord({
-    recordId: currentRecordId,      // 추가: 시트에 함께 저장
+    recordId: currentRecordId,
     name: userName,
     position: userPosition,
     elapsedSec: Math.round(elapsedMs) / 1000,
@@ -355,7 +411,10 @@ function finishGame() {
     completed: hiddenInput.value.length >= targetText.length,
     textPreview: targetText.slice(0, 20),
     textLength: targetText.length,
-    typedText: hiddenInput.value   // 추가: 최종 입력한 텍스트
+    typedText: hiddenInput.value,
+    deviceId: getDeviceId(),            // 추가: 기기 ID
+    environment: detectEnvironment(),   // 추가: 데스크톱/모바일/태블릿
+    surveyShown: showSurvey             // 추가: 이번 결과 화면에 설문 안내를 표시했는지
   });
 }
 
@@ -413,11 +472,7 @@ screens.game.addEventListener('click', () => hiddenInput.focus());
 // ---------- 초기화 ----------
 document.addEventListener('DOMContentLoaded', () => {
   practicePreview.textContent = PRACTICE_TEXT;
-
-  if (SURVEY_URL) {
-    surveyLink.href = SURVEY_URL;
-    surveyBox.hidden = false;
-  }
-
+  if (SURVEY_URL) surveyLink.href = SURVEY_URL; // 박스를 보일지는 결과 화면에서 결정
+  getDeviceId();                                // 첫 접속 시점에 기기 ID를 만들어 둠
   showScreen('welcome');
 });
