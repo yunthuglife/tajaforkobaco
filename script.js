@@ -354,7 +354,8 @@ function finishGame() {
     mistakes: wrongStrokes,
     completed: hiddenInput.value.length >= targetText.length,
     textPreview: targetText.slice(0, 20),
-    textLength: targetText.length
+    textLength: targetText.length,
+    typedText: hiddenInput.value   // 추가: 최종 입력한 텍스트
   });
 }
 
