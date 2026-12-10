@@ -37,6 +37,7 @@ h1 { text-align: center; font-size: 28px; margin-bottom: 12px; }
   margin: 0 0 24px;
   word-break: keep-all; /* 좁은 화면에서 단어 중간이 끊기지 않게 */
 }
+.welcome-notice.tight { margin-bottom: 6px; }
 
 /* 인트로 */
 .option-group { margin-bottom: 24px; }
