@@ -173,6 +173,152 @@ function showScreen(name) {
   screens[name].classList.add('active');
 }
 
+// ---------- 입력 검증 (자동 입력 탐지) ----------
+// 주의: hiddenInput 선언 아래에 있어야 하고, 아래 '조합(IME) 상태 추적'의 input 리스너보다 먼저 등록되어야 합니다.
+const GUARD = {
+  MAX_CPM: 1200,                 // 이 분당 타수를 넘으면 비정상
+  MIN_CV: 0.15,                  // 글자 간격 변동계수(표준편차/평균) 하한. 이보다 작으면 기계적
+  MIN_SAMPLES: 20,               // 간격 규칙성 판정에 필요한 최소 표본 수
+  MIN_KEYDOWN_RATIO: 0.5,        // (PC) 입력한 글자 수 대비 진짜 키 입력 횟수 비율 하한
+  MAX_DIRECT_HANGUL_RATIO: 0.2,  // (PC) 조합 없이 바로 들어온 한글 비율 상한
+  KEY_BEFORE_MS: 400,            // 글자가 들어오기 이 시간 전까지의 키 입력을 '그 글자를 친 키'로 인정
+  KEY_AFTER_MS: 100,             // 일부 브라우저는 글자 입력 직후에 keydown이 도착하므로 여유를 둠
+  MAX_KEYLESS_RATIO: 0.2,        // (PC) 짝이 되는 키 입력이 없는 글자 입력 비율 상한
+  MIN_DWELL_SAMPLES: 15,         // 키 누름 시간 판정에 필요한 최소 표본 수
+  MIN_MEDIAN_DWELL_MS: 15,       // 키 누름 시간 중앙값 하한 (사람은 보통 50~150ms)
+  MIN_DWELL_CV: 0.1              // 키 누름 시간 변동계수 하한
+};
+
+// true로 바꾸면 PC에서 '진짜 키 입력 없이 들어오는 글자'를 기록 대신 아예 차단합니다.
+// 리허설에서 오탐이 없음을 확인한 뒤에만 켜세요.
+const BLOCK_KEYLESS_INSERT = false;
+
+// 리허설 때만 true로 두세요. 결과 화면이 뜰 때 콘솔에 검증 결과를 출력합니다. (본선 전에 false로)
+const GUARD_DEBUG = true;
+
+const TYPING_CODE = /^(Key[A-Z]|Digit\d|Numpad\d|Space|Comma|Period|Minus|Equal|Semicolon|Quote|Slash|Backslash|Backquote|BracketLeft|BracketRight)$/;
+
+let guard = null;
+
+function newGuard() {
+  return {
+    syntheticEvents: 0,
+    keyDownTimes: [],   // 진짜 키보드로 누른 글자 키의 keydown 시각들
+    insertTimes: [],    // 글자가 들어온 시각들
+    hangulInserts: 0, directHangul: 0,
+    lastInsertAt: 0, intervals: [],
+    downAt: {}, dwells: [], overlaps: 0
+  };
+}
+
+function resetGuard() { guard = newGuard(); }
+
+hiddenInput.addEventListener('keydown', (e) => {
+  if (!guard || finished) return;
+  if (!e.isTrusted) { guard.syntheticEvents++; return; }  // 코드로 만든 가짜 키 이벤트
+  if (!TYPING_CODE.test(e.code)) return;                  // 한글 입력기 사용 중에도 e.code는 물리 키 값을 유지
+
+  const now = performance.now();
+  guard.keyDownTimes.push(now);
+  if (!e.repeat) {
+    if (Object.keys(guard.downAt).length > 0) guard.overlaps++; // 앞 키를 떼기 전에 다음 키를 누름
+    guard.downAt[e.code] = now;
+  }
+});
+
+hiddenInput.addEventListener('keyup', (e) => {
+  if (!guard || finished) return;
+  if (!e.isTrusted) { guard.syntheticEvents++; return; }
+  const pressedAt = guard.downAt[e.code];
+  if (pressedAt !== undefined) {
+    guard.dwells.push(performance.now() - pressedAt);       // 키를 누르고 있던 시간
+    delete guard.downAt[e.code];
+  }
+});
+
+hiddenInput.addEventListener('blur', () => { if (guard) guard.downAt = {}; });
+
+// 차단 모드: 진짜 키 입력 직후가 아닌 시점의 일반 글자 삽입(insertText)과 끌어다 놓기를 막음
+// 한글 조합(insertCompositionText)은 건드리지 않으므로 정상적인 한글 타이핑은 영향이 없어야 함
+hiddenInput.addEventListener('beforeinput', (e) => {
+  if (!BLOCK_KEYLESS_INSERT || !guard || finished) return;
+  if (detectEnvironment() !== '데스크톱') return;
+
+  const type = e.inputType || '';
+  const isDrop = type.startsWith('insertFrom');
+  if (type !== 'insertText' && !isDrop) return;
+
+  const last = guard.keyDownTimes[guard.keyDownTimes.length - 1];
+  const recentKey = last !== undefined && (performance.now() - last) <= GUARD.KEY_BEFORE_MS;
+  if (isDrop || !recentKey) e.preventDefault();
+});
+
+hiddenInput.addEventListener('input', (e) => {
+  if (!guard || finished) return;
+  if (!e.isTrusted) { guard.syntheticEvents++; return; }
+  const type = e.inputType || '';
+  if (!type.startsWith('insert')) return;
+
+  const now = performance.now();
+  guard.insertTimes.push(now);
+  if (guard.lastInsertAt) {
+    const gap = now - guard.lastInsertAt;
+    if (gap < 1000) guard.intervals.push(gap); // 오래 멈춘 구간은 제외
+  }
+  guard.lastInsertAt = now;
+
+  if (/[\uAC00-\uD7A3\u3131-\u318E]/.test(e.data || '')) {
+    guard.hangulInserts++;
+    if (type === 'insertText') guard.directHangul++; // 조합(insertCompositionText) 없이 한글이 바로 들어온 경우
+  }
+});
+
+function describeStats(arr) {
+  if (!arr.length) return { mean: 0, cv: 0, median: 0 };
+  const mean = arr.reduce((a, b) => a + b, 0) / arr.length;
+  const sd = Math.sqrt(arr.reduce((a, b) => a + (b - mean) ** 2, 0) / arr.length);
+  const sorted = [...arr].sort((a, b) => a - b);
+  return { mean: mean, cv: mean > 0 ? sd / mean : 0, median: sorted[Math.floor(sorted.length / 2)] };
+}
+
+function evaluateInput(typedLength, cpm) {
+  const g = guard || newGuard();
+  const isDesktop = detectEnvironment() === '데스크톱';
+  const gap = describeStats(g.intervals);
+  const dwell = describeStats(g.dwells);
+
+  // 글자 입력마다, 그 전후에 진짜 키 입력이 있었는지 확인
+  let keyless = 0;
+  for (const t of g.insertTimes) {
+    const paired = g.keyDownTimes.some(k => k >= t - GUARD.KEY_BEFORE_MS && k <= t + GUARD.KEY_AFTER_MS);
+    if (!paired) keyless++;
+  }
+  const keylessRatio = g.insertTimes.length ? keyless / g.insertTimes.length : 0;
+
+  const reasons = [];
+  if (g.syntheticEvents > 0) reasons.push('가상 이벤트');
+  if (cpm > GUARD.MAX_CPM) reasons.push('비정상 속도');
+  if (g.intervals.length >= GUARD.MIN_SAMPLES && gap.cv < GUARD.MIN_CV) reasons.push('입력 간격이 기계적으로 일정');
+
+  // 키보드 이벤트 검사는 PC에서만 적용 (모바일 화상 키보드는 이벤트 발생 방식이 제각각이라 오탐이 많음)
+  if (isDesktop && typedLength >= 10) {
+    if (g.keyDownTimes.length < typedLength * GUARD.MIN_KEYDOWN_RATIO) reasons.push('키보드 입력 부족');
+    if (g.insertTimes.length >= 10 && keylessRatio > GUARD.MAX_KEYLESS_RATIO) reasons.push('키 입력 없이 글자 입력');
+    if (g.hangulInserts > 0 && g.directHangul / g.hangulInserts > GUARD.MAX_DIRECT_HANGUL_RATIO) reasons.push('한글 조합 없이 입력');
+    if (g.dwells.length >= GUARD.MIN_DWELL_SAMPLES &&
+        (dwell.median < GUARD.MIN_MEDIAN_DWELL_MS || dwell.cv < GUARD.MIN_DWELL_CV)) reasons.push('키 누름 시간 비정상');
+  }
+
+  return {
+    human: reasons.length === 0,
+    reasons: reasons,
+    metrics: `키다운 ${g.keyDownTimes.length}/${typedLength}자, 키없는입력 ${keyless}/${g.insertTimes.length}, ` +
+             `누름중앙값 ${Math.round(dwell.median)}ms CV ${dwell.cv.toFixed(2)}, 겹침 ${g.overlaps}, ` +
+             `간격평균 ${Math.round(gap.mean)}ms CV ${gap.cv.toFixed(2)}, ` +
+             `조합없는한글 ${g.directHangul}/${g.hangulInserts}, ${isDesktop ? 'PC' : '모바일'}`
+  };
+}
+
 // 결과를 Google 스프레드시트로 전송. 성공하면 true, 실패하면 false를 돌려줌
 async function saveRecord(record) {
   if (!SHEET_API_URL) return false;
@@ -188,7 +334,9 @@ async function saveRecord(record) {
     });
     const result = await res.json();
     if (!result.ok) throw new Error(result.error || '저장 실패');
-    saveStatus.textContent = '기록이 저장되었습니다.';
+    saveStatus.textContent = record.inputVerified === false
+      ? '기록이 저장되었습니다. 입력 환경 확인이 필요하여 검토 대기로 표시됩니다.'
+      : '기록이 저장되었습니다.';
     return true;
   } catch (err) {
     console.error('기록 저장 실패:', err);
@@ -230,6 +378,7 @@ function startGame(text) {
   prevValue = '';
   composingFlag = false;
   clearInterval(timerInterval);
+  resetGuard();   // 시도마다 검증 데이터 초기화
 
   hiddenInput.value = '';
   timeDisplay.textContent = '00:00';
@@ -381,6 +530,8 @@ function finishGame() {
   const elapsedMin = elapsedMs / 60000;
   const cpm = elapsedMin > 0 ? Math.round(correctStrokes / elapsedMin) : 0;
   const matchRate = calcMatchRate(targetText, hiddenInput.value);
+  const verdict = evaluateInput(hiddenInput.value.length, cpm);
+  if (GUARD_DEBUG) console.log('입력 검증:', verdict);
 
   resultUserInfo.textContent = `${userName} ${userPosition}님의 기록`;
   resultTime.textContent = formatTime(elapsedMs, true);
@@ -412,9 +563,12 @@ function finishGame() {
     textPreview: targetText.slice(0, 20),
     textLength: targetText.length,
     typedText: hiddenInput.value,
-    deviceId: getDeviceId(),            // 추가: 기기 ID
-    environment: detectEnvironment(),   // 추가: 데스크톱/모바일/태블릿
-    surveyShown: showSurvey             // 추가: 이번 결과 화면에 설문 안내를 표시했는지
+    deviceId: getDeviceId(),
+    environment: detectEnvironment(),
+    surveyShown: showSurvey,
+    inputVerified: verdict.human,                 // 키보드 이벤트 기반 검증 결과
+    guardReasons: verdict.reasons.join(', '),     // 미통과 사유
+    guardMetrics: verdict.metrics                 // 검증에 쓰인 지표 (시트 검토용)
   });
 }
 
