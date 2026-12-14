@@ -61,10 +61,12 @@ function calcMatchRate(target, typed) {
   return Math.max(0, Math.round((1 - distance / maxLen) * 100));
 }
 
-// ---------- 기록 ID / 기기 ID / 접속 환경 / 설문 안내 이력 ----------
+// ---------- 기록 ID / 기기 ID / 시도 횟수 / 접속 환경 / 설문 안내 이력 ----------
 const DEVICE_ID_KEY = 'typingPracticeDeviceId';
 const SURVEY_SEEN_KEY = 'typingPracticeSurveySeen';
+const ATTEMPT_KEY = 'typingPracticeAttemptCount';
 let memoryDeviceId = '';
+let memoryAttemptCount = 0;
 let surveySeenInMemory = false;
 
 // 기록 한 건을 구분하는 고유 ID. 맨 앞 'r'은 시트가 숫자로 오인하지 않게 하기 위한 접두어
@@ -90,6 +92,18 @@ function getDeviceId() {
     // 저장소를 쓸 수 없는 환경: 이번 접속 동안만 유지되는 임시 ID
     if (!memoryDeviceId) memoryDeviceId = makeDeviceId();
     return memoryDeviceId;
+  }
+}
+
+// 이 기기에서 연습을 끝낸 횟수 (서버가 시트를 세지 않아도 되도록 브라우저에서 셈)
+function nextAttemptNo() {
+  try {
+    const n = (parseInt(localStorage.getItem(ATTEMPT_KEY), 10) || 0) + 1;
+    localStorage.setItem(ATTEMPT_KEY, String(n));
+    return n;
+  } catch (err) {
+    memoryAttemptCount += 1;
+    return memoryAttemptCount;
   }
 }
 
@@ -130,11 +144,7 @@ let wrongStrokes = 0;
 let finalizedIndex = -1;
 let prevValue = '';
 let composingFlag = false;
-let currentRecordId = '';            // 이번 결과 기록의 고유 ID
-let pendingSave = Promise.resolve(); // 기록 저장이 끝났는지 추적 (설문 버튼을 빨리 눌러도 순서가 꼬이지 않게)
-let surveyReportedFor = '';          // 설문 접속을 이미 전송한 기록 ID
-let surveyClickedFor = '';           // 설문 버튼을 누른 기록 ID
-let lastRecord = null;               // 마지막으로 전송을 시도한 기록 (다시 저장용)
+let currentRecordId = '';   // 이번 결과 기록의 고유 ID
 
 // ---------- DOM ----------
 const screens = {
@@ -319,32 +329,158 @@ function evaluateInput(typedLength, cpm) {
   };
 }
 
-// 결과를 Google 스프레드시트로 전송. 성공하면 true, 실패하면 false를 돌려줌
-async function saveRecord(record) {
-  if (!SHEET_API_URL) return false;
-  lastRecord = record;
-  retrySaveBtn.hidden = true;
+// ---------- 기록 전송 큐 (모든 기록을 끝까지 저장하기 위한 장치) ----------
+// 기록과 설문 접속 표시는 모두 큐에 넣고 전송합니다. 전송에 실패하면 자동으로 다시 시도하며,
+// 큐는 브라우저(localStorage)에도 보관되므로 탭을 닫았다가 다시 열어도 이어서 전송합니다.
+// 서버는 같은 기록ID를 두 번 저장하지 않으므로 재시도 때문에 중복 기록이 생기지 않습니다.
+const QUEUE_KEY = 'typingPracticePendingQueue';
+const SEND_TIMEOUT_MS = 30000;                        // 한 번의 전송이 이 시간을 넘기면 실패로 보고 다시 시도
+const BACKOFF_MS = [2000, 5000, 10000, 20000, 40000]; // 재시도 간격 (이후에는 40초 간격으로 계속)
+const MAX_SURVEY_TRIES = 8;                           // 설문 접속 표시는 이 횟수까지만 시도
+
+let queue = [];
+let flushing = false;
+let flushAgain = false;
+let flushTimer = null;
+let failStreak = 0;
+const surveyMarked = new Set(); // 설문 접속 표시를 이미 큐에 넣은 기록ID
+
+function loadQueue() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+function persistQueue() {
+  try { localStorage.setItem(QUEUE_KEY, JSON.stringify(queue)); } catch (err) { /* 저장 불가 환경은 메모리로만 유지 */ }
+}
+
+function removeFromQueue(item) {
+  const idx = queue.indexOf(item);
+  if (idx >= 0) queue.splice(idx, 1);
+  persistQueue();
+}
+
+function enqueue(item) {
+  queue.push(item);
+  persistQueue();
+  flushQueue();
+}
+
+// 현재 화면에 보이는 결과의 기록인지 (이전 시도의 기록이 뒤에서 전송될 때는 화면 문구를 바꾸지 않음)
+function isCurrentRecord(item) {
+  return !item.action && item.recordId === currentRecordId;
+}
+
+function showSaved(item) {
+  if (!isCurrentRecord(item)) return;
   saveStatus.classList.remove('error');
-  saveStatus.textContent = '기록 저장 중...';
+  retrySaveBtn.hidden = true;
+  saveStatus.textContent = item.inputVerified === false
+    ? '기록이 저장되었습니다. 입력 환경 확인이 필요하여 검토 대기로 표시됩니다.'
+    : '기록이 저장되었습니다.';
+}
+
+function showRetrying(item) {
+  if (!isCurrentRecord(item)) return;
+  saveStatus.classList.add('error');
+  saveStatus.textContent = `기록 저장이 지연되고 있습니다. 자동으로 다시 시도 중입니다. (${item.tries}회) 이 화면을 닫지 마세요.`;
+  retrySaveBtn.hidden = false;
+}
+
+function showDropped(item) {
+  if (!isCurrentRecord(item)) return;
+  saveStatus.classList.add('error');
+  saveStatus.textContent = '기록 저장에 실패했습니다. 담당자에게 문의해 주세요.';
+  retrySaveBtn.hidden = true;
+}
+
+// 한 건을 한 번 전송: 'ok'(저장됨) / 'drop'(형식 오류라 다시 보내도 소용없음) / 'retry'(나중에 다시 시도)
+async function sendOnce(item) {
+  const payload = Object.assign({}, item);
+  delete payload.tries;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), SEND_TIMEOUT_MS);
   try {
     // 주의: headers에 'Content-Type: application/json'을 지정하면 안 됩니다.
     const res = await fetch(SHEET_API_URL, {
       method: 'POST',
-      body: JSON.stringify(record)
+      body: JSON.stringify(payload),
+      signal: ctrl.signal
     });
     const result = await res.json();
-    if (!result.ok) throw new Error(result.error || '저장 실패');
-    saveStatus.textContent = record.inputVerified === false
-      ? '기록이 저장되었습니다. 입력 환경 확인이 필요하여 검토 대기로 표시됩니다.'
-      : '기록이 저장되었습니다.';
-    return true;
+    if (result.ok) return 'ok';
+    if (result.error === 'invalid') return 'drop';
+    return 'retry';
   } catch (err) {
-    console.error('기록 저장 실패:', err);
-    saveStatus.classList.add('error');
-    saveStatus.textContent = '기록 저장에 실패했습니다. 네트워크 상태를 확인한 뒤 다시 저장해 주세요.';
-    retrySaveBtn.hidden = false;
-    return false;
+    console.warn('전송 실패(자동으로 다시 시도합니다):', err);
+    return 'retry';
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+function scheduleFlush(ms) {
+  clearTimeout(flushTimer);
+  flushTimer = setTimeout(flushQueue, ms);
+}
+
+// 큐에 쌓인 항목을 한 바퀴 전송. 실패한 항목이 있으면 간격을 늘려가며 계속 다시 시도
+async function flushQueue() {
+  if (!SHEET_API_URL) return;
+  if (flushing) { flushAgain = true; return; }
+  flushing = true;
+  clearTimeout(flushTimer);
+  let anyFailed = false;
+
+  try {
+    for (const item of queue.slice()) {
+      // 설문 접속 표시는 해당 기록이 먼저 저장된 뒤에 전송
+      if (item.action === 'survey' && queue.some((r) => !r.action && r.recordId === item.recordId)) continue;
+
+      const outcome = await sendOnce(item);
+      if (outcome === 'ok') {
+        removeFromQueue(item);
+        showSaved(item);
+      } else if (outcome === 'drop') {
+        removeFromQueue(item);
+        showDropped(item);
+      } else {
+        anyFailed = true;
+        item.tries = (item.tries || 0) + 1;
+        if (item.action === 'survey' && item.tries >= MAX_SURVEY_TRIES) {
+          removeFromQueue(item); // 설문 접속 표시는 끝내 못 보내도 기록 자체에는 영향이 없으므로 포기
+        } else {
+          persistQueue();
+          showRetrying(item);
+        }
+      }
+    }
+  } finally {
+    flushing = false;
+  }
+
+  if (anyFailed) {
+    failStreak++;
+    const base = BACKOFF_MS[Math.min(failStreak - 1, BACKOFF_MS.length - 1)];
+    scheduleFlush(base * (0.7 + Math.random() * 0.6)); // 무작위 ±30%: 여러 사람의 재시도가 한꺼번에 몰리지 않게
+  } else {
+    failStreak = 0;
+  }
+
+  if (flushAgain) { flushAgain = false; flushQueue(); }
+}
+
+// 결과 기록을 큐에 넣고 전송 시작
+function saveRecord(record) {
+  if (!SHEET_API_URL) return;
+  saveStatus.classList.remove('error');
+  saveStatus.textContent = '기록 저장 중...';
+  retrySaveBtn.hidden = true;
+  enqueue(record);
 }
 
 // ---------- 1) 이름/직급 입력 ----------
@@ -551,7 +687,7 @@ function finishGame() {
   showScreen('result');
 
   currentRecordId = makeRecordId();
-  pendingSave = saveRecord({
+  saveRecord({
     recordId: currentRecordId,
     name: userName,
     position: userPosition,
@@ -564,11 +700,12 @@ function finishGame() {
     textLength: targetText.length,
     typedText: hiddenInput.value,
     deviceId: getDeviceId(),
+    attemptNo: nextAttemptNo(),             // 이 기기에서 연습을 끝낸 횟수
     environment: detectEnvironment(),
     surveyShown: showSurvey,
-    inputVerified: verdict.human,                 // 키보드 이벤트 기반 검증 결과
-    guardReasons: verdict.reasons.join(', '),     // 미통과 사유
-    guardMetrics: verdict.metrics                 // 검증에 쓰인 지표 (시트 검토용)
+    inputVerified: verdict.human,           // 키보드 이벤트 기반 검증 결과
+    guardReasons: verdict.reasons.join(', '),
+    guardMetrics: verdict.metrics
   });
 }
 
@@ -582,40 +719,17 @@ quitBtn.addEventListener('click', () => {
   }
 });
 
-// 설문 접속을 시트에 기록 (기록 저장이 성공한 뒤에만 전송, 실패하면 보류)
-async function reportSurveyAccess() {
-  if (!SHEET_API_URL || !currentRecordId) return;
-  if (surveyClickedFor !== currentRecordId) return;   // 버튼을 누르지 않았으면 전송 안 함
-  if (surveyReportedFor === currentRecordId) return;  // 이미 전송 완료
-
-  const id = currentRecordId;
-  const saved = await pendingSave;
-  if (!saved) return; // 기록 저장이 안 된 상태면 보류 (다시 저장에 성공하면 재시도됨)
-
-  try {
-    const res = await fetch(SHEET_API_URL, {
-      method: 'POST',
-      body: JSON.stringify({ action: 'survey', recordId: id }),
-      keepalive: true
-    });
-    const result = await res.json();
-    if (result.ok) surveyReportedFor = id;
-  } catch (err) {
-    console.error('설문 접속 기록 실패:', err);
-  }
-}
-
+// 설문 링크를 누르면 '접속' 표시를 큐에 넣음 (해당 기록이 저장된 뒤에 자동으로 전송됨)
 surveyLink.addEventListener('click', () => {
-  surveyClickedFor = currentRecordId;
-  reportSurveyAccess();
+  if (!SHEET_API_URL || !currentRecordId || surveyMarked.has(currentRecordId)) return;
+  surveyMarked.add(currentRecordId);
+  enqueue({ action: 'survey', recordId: currentRecordId });
 });
 
-// 다시 저장 버튼
-retrySaveBtn.addEventListener('click', async () => {
-  if (!lastRecord) return;
-  pendingSave = saveRecord(lastRecord);
-  const ok = await pendingSave;
-  if (ok) reportSurveyAccess(); // 설문 버튼을 이미 눌렀다면 접속 기록도 이어서 전송
+// 다시 저장 버튼: 기다리지 않고 지금 바로 다시 시도
+retrySaveBtn.addEventListener('click', () => {
+  failStreak = 0;
+  flushQueue();
 });
 
 retryBtn.addEventListener('click', () => startGame(targetText));
@@ -628,5 +742,19 @@ document.addEventListener('DOMContentLoaded', () => {
   practicePreview.textContent = PRACTICE_TEXT;
   if (SURVEY_URL) surveyLink.href = SURVEY_URL; // 박스를 보일지는 결과 화면에서 결정
   getDeviceId();                                // 첫 접속 시점에 기기 ID를 만들어 둠
+
+  // 이전 방문에서 전송하지 못한 기록이 남아 있으면 이어서 전송
+  queue = loadQueue();
+  if (queue.length) flushQueue();
+
+  window.addEventListener('online', () => flushQueue());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && queue.length) flushQueue();
+  });
+  // 저장되지 않은 기록이 있는 채로 탭을 닫으려 하면 브라우저가 확인창을 띄움
+  window.addEventListener('beforeunload', (e) => {
+    if (queue.some((item) => !item.action)) { e.preventDefault(); e.returnValue = ''; }
+  });
+
   showScreen('welcome');
 });
